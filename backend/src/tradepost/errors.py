@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from tradepost.logs import get_logger
+from tradepost.security import events
 
 log = get_logger(__name__)
 
@@ -16,6 +17,8 @@ class AppError(Exception):
 
     status_code = 400
     code = "bad_request"
+    # Raising it is a security event of this name (see ``security/events.py``).
+    security_event: str | None = None
 
     def __init__(self, message: str, *, code: str | None = None, **extra: Any) -> None:
         super().__init__(message)
@@ -38,6 +41,12 @@ class Unauthorized(AppError):
 class Forbidden(AppError):
     status_code = 403
     code = "forbidden"
+    security_event = events.AUTHZ_FAIL
+
+
+class CsrfFailed(Forbidden):
+    code = "csrf_failed"
+    security_event = events.CSRF_FAIL
 
 
 class Conflict(AppError):
@@ -48,6 +57,7 @@ class Conflict(AppError):
 class TooManyRequests(AppError):
     status_code = 429
     code = "rate_limited"
+    security_event = events.RATE_LIMIT
 
     def __init__(
         self,
@@ -66,7 +76,18 @@ def _body(code: str, message: str, **extra: Any) -> dict[str, Any]:
 
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
-    async def app_error(_: Request, exc: AppError) -> JSONResponse:
+    async def app_error(request: Request, exc: AppError) -> JSONResponse:
+        if exc.security_event:
+            from tradepost.ops.metrics import route_of
+
+            events.security_event(
+                exc.security_event,
+                request,
+                level="warning",
+                reason=exc.code,
+                method=request.method,
+                path=route_of(request.url.path),
+            )
         headers = {}
         if isinstance(exc, TooManyRequests):
             headers["Retry-After"] = str(exc.retry_after)

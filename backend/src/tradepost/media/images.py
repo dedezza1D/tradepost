@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from tradepost.errors import AppError
+from tradepost.security import events
 
 FULL_MAX_SIDE = 1600
 THUMB_MAX_SIDE = 400
@@ -22,6 +23,7 @@ _FORMATS = {"JPEG", "PNG", "WEBP"}
 
 class InvalidImage(AppError):
     code = "invalid_image"
+    security_event = events.UPLOAD_REJECTED
 
 
 @dataclass(frozen=True)

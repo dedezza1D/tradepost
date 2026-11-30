@@ -87,8 +87,9 @@ a quiet period can take a few minutes while the API wakes up. See [test payments
   grouped server errors with their traceback, background jobs, payments waiting, database size,
   AI usage and the AI on/off switch.
 - **Alerts** (error rate, failing or stalled jobs, payment notifications backing up, payments
-  stuck, database near the free limit) delivered to admins as in-app notifications, once per
-  incident.
+  stuck, database near the free limit, spikes of failed sign-ins, of requests around the proxy,
+  of forged payment notifications or of rate-limited requests) delivered to admins as in-app
+  notifications, once per incident.
 - A scheduled GitHub Actions check of the live demo; a failed run is the alert.
 
 ## Architecture
@@ -196,8 +197,14 @@ Everything lives in PostgreSQL, so the free tier needs no monitoring account:
   code; never the message, which carries ids) with a count, first and last seen, the request id
   and the traceback. The client only ever sees a stable error code.
 - Every background job records its last run, duration, items processed and consecutive failures.
+- Security events (sign-ins, failures and lockouts, sign-outs, password and second-factor
+  changes, refused CSRF, origin and proxy checks, `403`s, rate limits, rejected uploads and
+  webhooks, administrator actions) are log lines named after the OWASP Logging Vocabulary, with
+  the account, the session's internal id, the IP and the request id, and are counted per minute.
+- Administrator actions also go to `audit_events`, which a trigger keeps append-only.
 - Alert rules read those tables; when one starts firing, admins get one in-app notification.
-- Logs are JSON with the request id on every line, and never include query strings.
+- Logs are JSON with the request id on every line, and never include query strings, passwords,
+  tokens, codes or e-mail addresses.
 
 **AI module.** Every model call goes through one client: an on/off switch admins control, a daily
 spending ceiling for paid models (a ceiling of zero allows no paid calls), a cache by hash of the
@@ -268,7 +275,9 @@ tokens in, mostly the image, 85 out). Full report:
 Every check has two layers: rules (word lists and patterns) that always run, including on the
 live demo, and a model that reads the text in context when one is available. Nothing is
 punished automatically: a risky listing waits for an admin, a suspicious message gets a warning
-next to it, and a report gets a suggested priority and reason; people decide.
+next to it, and a report gets a suggested priority and reason; people decide. Every decision
+(approve or remove a held listing, resolve a report, decide a dispute) is recorded with its
+author, time and outcome; removing a listing needs a reason, which the seller is told.
 
 `backend/eval/moderation_dataset.py` is a hand-labelled set written before the checks: 82
 listings (42 prohibited; 39 hard cases such as a Nerf gun, a glue gun, a painting reproduction,

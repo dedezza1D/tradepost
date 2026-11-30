@@ -15,12 +15,13 @@ from tradepost.identity.models import User
 from tradepost.identity.sessions import AdminUser, CurrentUser, OptionalPrincipal
 from tradepost.media.images import InvalidImage, process_image
 from tradepost.media.storage import Storage
+from tradepost.ops.audit import record_admin_action
 from tradepost.reviews.reputation import seller_reputation
 from tradepost.reviews.service import seller_rating
 from tradepost.security.limits import flow_limit
 from tradepost.security.ratelimit import rate_limit
 from tradepost.social import service
-from tradepost.social.models import ReportReason, ReportStatus, ReportTarget
+from tradepost.social.models import Report, ReportReason, ReportStatus, ReportTarget
 
 router = APIRouter(prefix="/api", tags=["social"])
 
@@ -325,9 +326,26 @@ async def admin_reports(admin: AdminUser, db: DbSession) -> list[AdminReportOut]
 
 @router.post("/admin/reports/{report_id}/resolve")
 async def resolve_report(
-    report_id: uuid.UUID, body: ResolveIn, admin: AdminUser, db: DbSession
+    report_id: uuid.UUID, body: ResolveIn, request: Request, admin: AdminUser, db: DbSession
 ) -> ResolveOut:
-    return ResolveOut(closed=await service.resolve_report(db, admin, report_id, body.outcome))
+    closed = await service.resolve_report(db, admin, report_id, body.outcome)
+    entry = await db.get(Report, report_id)
+    assert entry is not None
+    await record_admin_action(
+        db,
+        request,
+        admin,
+        "report.resolve",
+        target_type="report",
+        target_id=report_id,
+        outcome=body.outcome.value,
+        detail={
+            "closed": closed,
+            "reported_type": entry.target_type.value,
+            "reported_id": str(entry.target_id),
+        },
+    )
+    return ResolveOut(closed=closed)
 
 
 # --- avatar ----------------------------------------------------------------------------------

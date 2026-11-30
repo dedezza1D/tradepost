@@ -18,6 +18,7 @@ from tradepost.logs import error_summary, get_logger
 from tradepost.notifications.service import notify
 from tradepost.ops.metrics import BUCKETS_MS
 from tradepost.ops.models import AlertState, FeatureFlag, JobRun
+from tradepost.security import events
 
 log = get_logger(__name__)
 
@@ -29,6 +30,16 @@ JOB_STALLED = timedelta(minutes=10)
 WEBHOOK_BACKLOG = timedelta(minutes=10)
 PAYMENT_PENDING = timedelta(minutes=30)
 DB_SIZE_BYTES = 800 * 1024 * 1024
+# Spikes of security events within SECURITY_WINDOW: (alert, events counted, threshold, severity).
+# Ordinary traffic stays well below these; reaching one means guessing, scanning or a provider
+# that stopped signing its notifications the way it should.
+SECURITY_WINDOW_MINUTES = 15
+SECURITY_SPIKES: tuple[tuple[str, tuple[str, ...], int, str], ...] = (
+    ("login_failures", (events.LOGIN_FAIL, events.MFA_FAIL, events.LOGIN_LOCK), 50, "warning"),
+    ("proxy_rejections", (events.PROXY_REJECTED,), 30, "warning"),
+    ("webhook_rejections", (events.WEBHOOK_REJECTED,), 10, "critical"),
+    ("rate_limited", (events.RATE_LIMIT,), 100, "warning"),
+)
 
 
 def _now() -> datetime:
@@ -224,6 +235,21 @@ async def database_stats(db: AsyncSession) -> dict[str, Any]:
     return {"size_bytes": int(size), "connections": int(connections)}
 
 
+async def security_counts(db: AsyncSession, minutes: int) -> dict[str, int]:
+    """Security events per name over the last ``minutes``."""
+    rows = await db.execute(
+        text(
+            """
+            SELECT event, sum(count) FROM security_event_stats
+             WHERE minute > now() - make_interval(mins => :m)
+             GROUP BY event
+            """
+        ),
+        {"m": minutes},
+    )
+    return {event: int(total) for event, total in rows.all()}
+
+
 async def jobs(db: AsyncSession) -> list[JobRun]:
     return list((await db.execute(select(JobRun).order_by(JobRun.name))).scalars())
 
@@ -233,6 +259,10 @@ async def evaluate(db: AsyncSession, settings: Settings) -> list[Alert]:
     recent = await traffic(db, 15)
     if recent["requests"] >= ERROR_RATE_MIN_REQUESTS and recent["error_rate"] > ERROR_RATE:
         alerts.append(Alert("error_rate", "critical"))
+    counts = await security_counts(db, SECURITY_WINDOW_MINUTES)
+    for key, names, threshold, severity in SECURITY_SPIKES:
+        if sum(counts.get(name, 0) for name in names) >= threshold:
+            alerts.append(Alert(key, severity))
     now = _now()
     for job in await jobs(db):
         if job.consecutive_failures >= JOB_FAILURES:

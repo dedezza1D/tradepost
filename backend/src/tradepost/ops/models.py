@@ -1,7 +1,10 @@
-"""Operational data kept in PostgreSQL: request metrics per minute, grouped errors, job runs,
-alert state and feature switches. Small, bounded tables: old rows are purged by a job."""
+"""Operational data kept in PostgreSQL: request metrics and security event counts per minute,
+grouped errors, job runs, alert state and feature switches (small, bounded tables: old rows are
+purged by a job), and the administrators' audit trail, which is kept."""
 
+import uuid
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     ARRAY,
@@ -9,12 +12,16 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     Float,
+    Identity,
+    Index,
     Integer,
     SmallInteger,
     String,
     Text,
+    Uuid,
     func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from tradepost.db import Base
@@ -34,6 +41,16 @@ class RequestStat(Base):
     errors_4xx: Mapped[int] = mapped_column(Integer, nullable=False)
     total_ms: Mapped[float] = mapped_column(Float, nullable=False)
     buckets: Mapped[list[int]] = mapped_column(ARRAY(Integer), nullable=False)
+
+
+class SecurityEventStat(Base):
+    """How many times a security event happened in one minute (``security/events.py``)."""
+
+    __tablename__ = "security_event_stats"
+
+    minute: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    event: Mapped[str] = mapped_column(String(60), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
 class ErrorEvent(Base):
@@ -89,3 +106,27 @@ class FeatureFlag(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
     )
+
+
+class AuditEvent(Base):
+    """One administrator action: who, when, what, on which record and with what result.
+
+    Rows are only ever inserted: a database trigger refuses updates and deletes. The actor is
+    a plain id, not a foreign key, so the record outlives the account.
+    """
+
+    __tablename__ = "audit_events"
+    __table_args__ = (Index("ix_audit_events_target", "target_type", "target_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    actor_id: Mapped[uuid.UUID] = mapped_column(Uuid, nullable=False, index=True)
+    action: Mapped[str] = mapped_column(String(40), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(30), nullable=False)
+    target_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    outcome: Mapped[str] = mapped_column(String(40), nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
+    detail: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    request_id: Mapped[str | None] = mapped_column(String(64))

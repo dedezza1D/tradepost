@@ -26,6 +26,7 @@ from tradepost.errors import AppError, Conflict, Forbidden, NotFound
 from tradepost.identity.models import User
 from tradepost.identity.sessions import AdminUser, CurrentUser
 from tradepost.notifications.service import notify
+from tradepost.ops.audit import record_admin_action
 from tradepost.orders import service as orders
 from tradepost.orders.models import LedgerEntry, LedgerKind, Order, OrderStatus, PaymentAttempt
 from tradepost.payments.base import PaymentRegistry
@@ -420,20 +421,47 @@ async def post_message(
     return await _out(db, dispute, user)
 
 
+async def _audit_platform_decision(
+    db: AsyncSession, request: Request, user: User, dispute: Dispute, action: str
+) -> None:
+    """A decision the platform took (an administrator, on an escalated dispute) goes to the
+    audit trail; the buyer's and seller's own moves do not."""
+    if dispute.resolved_by != "platform":
+        return
+    await record_admin_action(
+        db,
+        request,
+        user,
+        action,
+        target_type="dispute",
+        target_id=dispute.id,
+        outcome=dispute.status.value,
+        reason=dispute.resolution_note,
+        detail={"order_id": str(dispute.order_id), "refund_cents": dispute.refund_cents},
+    )
+
+
 @router.post("/disputes/{dispute_id}/refund")
 async def refund_(
-    dispute_id: uuid.UUID, body: RefundIn, user: CurrentUser, db: DbSession, payments: Payments
+    dispute_id: uuid.UUID,
+    body: RefundIn,
+    request: Request,
+    user: CurrentUser,
+    db: DbSession,
+    payments: Payments,
 ) -> DisputeOut:
     dispute = await get_dispute(db, dispute_id, user)
     dispute = await refund(db, payments, dispute, user, body.amount_cents, body.note)
+    await _audit_platform_decision(db, request, user, dispute, "dispute.refund")
     return await _out(db, dispute, user)
 
 
 @router.post("/disputes/{dispute_id}/reject")
 async def reject_(
-    dispute_id: uuid.UUID, body: RejectIn, user: CurrentUser, db: DbSession
+    dispute_id: uuid.UUID, body: RejectIn, request: Request, user: CurrentUser, db: DbSession
 ) -> DisputeOut:
     dispute = await reject(db, await get_dispute(db, dispute_id, user), user, body.note)
+    await _audit_platform_decision(db, request, user, dispute, "dispute.reject")
     return await _out(db, dispute, user)
 
 

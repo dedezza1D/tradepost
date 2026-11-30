@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import { api, json } from '../api/client'
@@ -202,16 +203,67 @@ interface ReviewItem {
   updated_at: string
 }
 
+// The API refuses a removal whose reason is shorter (it is shown to the seller).
+const REMOVAL_REASON_MIN = 10
+
+/** Approve, or remove with a reason the seller is told. */
+function ReviewDecision({ id }: { id: string }) {
+  const { t } = useTranslation()
+  const qc = useQueryClient()
+  const [removing, setRemoving] = useState(false)
+  const [reason, setReason] = useState('')
+  const decide = useMutation({
+    mutationFn: (body: { decision: 'approve' | 'reject'; reason?: string }) =>
+      api<{ status: string }>(`/api/admin/review/listings/${id}`, { method: 'POST', body: json(body) }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-review'] }),
+  })
+  const error = decide.isError && <p role="alert" className="text-sm text-danger">{errorMessage(decide.error, t)}</p>
+  if (removing) {
+    const ready = reason.trim().length >= REMOVAL_REASON_MIN
+    return (
+      <form className="space-y-2" onSubmit={(e) => { e.preventDefault(); decide.mutate({ decision: 'reject', reason: reason.trim() }) }}>
+        <label className="label" htmlFor={`reason-${id}`}>{t('review.reason')}</label>
+        <textarea
+          id={`reason-${id}`}
+          className="input min-h-20"
+          maxLength={500}
+          required
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          aria-describedby={`reason-hint-${id}`}
+        />
+        <p id={`reason-hint-${id}`} className="text-xs text-muted">{t('review.reasonHint', { count: REMOVAL_REASON_MIN })}</p>
+        {error}
+        <div className="flex gap-2">
+          <button type="button" className="btn-secondary flex-1" disabled={decide.isPending} onClick={() => setRemoving(false)}>
+            {t('review.cancel')}
+          </button>
+          <button className="btn-danger flex-1" disabled={!ready || decide.isPending}>
+            {t('review.confirmRemoval')}
+          </button>
+        </div>
+      </form>
+    )
+  }
+  return (
+    <>
+      {error}
+      <div className="flex gap-2">
+        <button className="btn-secondary flex-1" disabled={decide.isPending} onClick={() => decide.mutate({ decision: 'approve' })}>
+          {t('review.approve')}
+        </button>
+        <button className="btn-danger flex-1" disabled={decide.isPending} onClick={() => setRemoving(true)}>
+          {t('review.reject')}
+        </button>
+      </div>
+    </>
+  )
+}
+
 /** Listings held at publishing because the checks found they may be prohibited. */
 export function AdminReviewPage() {
   const { t } = useTranslation()
-  const qc = useQueryClient()
   const queue = useQuery({ queryKey: ['admin-review'], queryFn: () => api<ReviewItem[]>('/api/admin/review/listings') })
-  const decide = useMutation({
-    mutationFn: ({ id, decision }: { id: string; decision: 'approve' | 'reject' }) =>
-      api<{ status: string }>(`/api/admin/review/listings/${id}`, { method: 'POST', body: json({ decision }) }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ['admin-review'] }),
-  })
   return (
     <div className="mx-auto max-w-2xl">
       <PageHeader title={t('review.title')} back="/me" />
@@ -236,14 +288,7 @@ export function AdminReviewPage() {
                 {item.review_reason}
               </p>
             )}
-            <div className="flex gap-2">
-              <button className="btn-secondary flex-1" disabled={decide.isPending} onClick={() => decide.mutate({ id: item.id, decision: 'approve' })}>
-                {t('review.approve')}
-              </button>
-              <button className="btn-danger flex-1" disabled={decide.isPending} onClick={() => decide.mutate({ id: item.id, decision: 'reject' })}>
-                {t('review.reject')}
-              </button>
-            </div>
+            <ReviewDecision id={item.id} />
           </li>
         ))}
       </ul>

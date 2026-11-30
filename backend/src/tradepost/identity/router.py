@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tradepost.config import get_settings
 from tradepost.deps import DbSession
-from tradepost.errors import AppError, Conflict, Unauthorized
+from tradepost.errors import AppError, Conflict, TooManyRequests, Unauthorized
 from tradepost.geo.service import resolve_city
 from tradepost.identity import mfa, password_reset
 from tradepost.identity.devices import issue_device_cookie, trusted_device
@@ -37,7 +37,8 @@ from tradepost.identity.sessions import (
     revoke_session,
 )
 from tradepost.notifications.email import EmailSender
-from tradepost.security import ratelimit
+from tradepost.security import events, ratelimit
+from tradepost.security.events import security_event
 from tradepost.security.password_policy import check_new_password
 from tradepost.security.passwords import hash_password, needs_rehash, verify_password
 
@@ -82,8 +83,9 @@ async def register(body: RegisterIn, request: Request, response: Response, db: D
         await db.flush()
     except IntegrityError:
         raise Conflict("This email is already registered.", code="email_taken") from None
-    await create_session(db, response, user, user_agent=request.headers.get("user-agent"))
+    session = await create_session(db, response, user, user_agent=request.headers.get("user-agent"))
     issue_device_cookie(response, user.id)
+    security_event(events.USER_CREATED, request, user_id=user.id, session_id=session.id)
     return me_out(request, user)
 
 
@@ -105,23 +107,47 @@ async def login(
     account_key = f"login:email:{email}"
     device = trusted_device(request, user.id) if user is not None else None
     limit_key = f"login:device:{device}" if device else account_key
-    await ratelimit.check(
-        database, limit_key, limit=LOGIN_FAILURES, window_seconds=LOGIN_FAILURE_WINDOW
-    )
+    # The address typed is not logged (it may be someone else's, or a password typed in the
+    # wrong field): the account id is, when one matches.
+    user_id = user.id if user is not None else None
+    try:
+        await ratelimit.check(
+            database, limit_key, limit=LOGIN_FAILURES, window_seconds=LOGIN_FAILURE_WINDOW
+        )
+    except TooManyRequests:
+        security_event(
+            events.LOGIN_LOCK,
+            request,
+            level="warning",
+            user_id=user_id,
+            trusted_device=bool(device),
+        )
+        raise
     if not verify_password(user.password_hash if user else None, body.password) or user is None:
         await ratelimit.record(database, account_key, window_seconds=LOGIN_FAILURE_WINDOW)
         if device:
             await ratelimit.record(database, limit_key, window_seconds=LOGIN_FAILURE_WINDOW)
+        security_event(
+            events.LOGIN_FAIL,
+            request,
+            level="warning",
+            user_id=user_id,
+            known_account=user is not None,
+            stage="password",
+        )
         raise Unauthorized("Invalid email or password.", code="invalid_credentials")
     if needs_rehash(user.password_hash):
         user.password_hash = hash_password(body.password)
+    agent = request.headers.get("user-agent")
     if await mfa.confirmed_factor(db, user.id) is not None:
         # The password alone is not a sign-in here: a short pending session waits for the code.
-        agent = request.headers.get("user-agent")
         await create_session(db, response, user, user_agent=agent, auth_level=AUTH_PENDING)
         return MfaChallengeOut()
-    await create_session(db, response, user, user_agent=request.headers.get("user-agent"))
+    session = await create_session(db, response, user, user_agent=agent)
     issue_device_cookie(response, user.id)
+    security_event(
+        events.LOGIN_SUCCESS, request, user_id=user.id, session_id=session.id, method="password"
+    )
     return me_out(request, user)
 
 
@@ -140,10 +166,17 @@ async def login_second_factor(
     await check_second_factor(request, db, user.id, body)
     # A new session (new token) for the higher level; the pending one ends.
     await revoke_session(db, pending.session.id)
-    await create_session(
+    session = await create_session(
         db, response, user, user_agent=request.headers.get("user-agent"), auth_level=AUTH_MFA
     )
     issue_device_cookie(response, user.id)
+    security_event(
+        events.LOGIN_SUCCESS,
+        request,
+        user_id=user.id,
+        session_id=session.id,
+        method="recovery_code" if body.recovery_code else "totp",
+    )
     return me_out(request, user)
 
 
@@ -154,19 +187,35 @@ async def check_second_factor(
     account like passwords (checked before verifying, so past the limit nothing is revealed)."""
     database = request.app.state.db
     key = f"mfa:user:{user_id}"
-    await ratelimit.check(database, key, limit=LOGIN_FAILURES, window_seconds=LOGIN_FAILURE_WINDOW)
+    try:
+        await ratelimit.check(
+            database, key, limit=LOGIN_FAILURES, window_seconds=LOGIN_FAILURE_WINDOW
+        )
+    except TooManyRequests:
+        security_event(events.MFA_LOCK, request, level="warning", user_id=user_id)
+        raise
     factor = await mfa.confirmed_factor(db, user_id, lock=True)
     if factor is None or not await mfa.verify_second_factor(
         db, factor, code=body.code, recovery_code=body.recovery_code
     ):
         await ratelimit.record(database, key, window_seconds=LOGIN_FAILURE_WINDOW)
+        security_event(
+            events.MFA_FAIL,
+            request,
+            level="warning",
+            user_id=user_id,
+            method="recovery_code" if body.recovery_code else "totp",
+        )
         raise AppError("The code is not valid.", code="invalid_code")
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
-async def logout(principal: OptionalPrincipal, response: Response, db: DbSession) -> None:
+async def logout(
+    principal: OptionalPrincipal, request: Request, response: Response, db: DbSession
+) -> None:
     if principal is not None:
         await revoke_session(db, principal.session.id)
+        security_event(events.LOGOUT, request)
     clear_cookies(response)
 
 
@@ -219,6 +268,7 @@ async def change_password(
 ) -> None:
     user = principal.user
     if not verify_password(user.password_hash, body.current_password):
+        security_event(events.PASSWORD_CHANGE_FAIL, request, level="warning")
         raise Unauthorized("Current password is incorrect.", code="invalid_credentials")
     await check_new_password(
         request.app.state.http,
@@ -229,6 +279,7 @@ async def change_password(
     await _set_password(db, user, body.new_password)
     # Every other device is signed out; this one stays signed in.
     await revoke_all_sessions(db, user.id, except_id=principal.session.id)
+    security_event(events.PASSWORD_CHANGE, request, method="change")
     _tell_password_changed(request, background, user)
 
 
@@ -301,7 +352,11 @@ async def confirm_password_reset(
     background: BackgroundTasks,
     db: DbSession,
 ) -> None:
-    token, user = await password_reset.user_for_token(db, body.token)
+    try:
+        token, user = await password_reset.user_for_token(db, body.token)
+    except password_reset.InvalidResetLink:
+        security_event(events.PASSWORD_RESET_FAIL, request, level="warning")
+        raise
     await check_new_password(
         request.app.state.http,
         body.new_password,
@@ -316,4 +371,5 @@ async def confirm_password_reset(
     await revoke_all_sessions(db, user.id)
     clear_cookies(response)
     issue_device_cookie(response, user.id)
+    security_event(events.PASSWORD_CHANGE, request, user_id=user.id, method="reset")
     _tell_password_changed(request, background, user)

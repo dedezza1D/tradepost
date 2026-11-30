@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol
 
 from tradepost.errors import AppError
 from tradepost.orders.models import AttemptStatus
+from tradepost.security import events
 
 Method = Literal["element", "pix", "card"]
 
@@ -23,6 +24,7 @@ class PaymentProviderError(AppError):
 class InvalidWebhook(AppError):
     status_code = 400
     code = "invalid_webhook"
+    security_event = events.WEBHOOK_REJECTED
 
 
 @dataclass(frozen=True)
