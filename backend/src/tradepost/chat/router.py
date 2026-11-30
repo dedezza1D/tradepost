@@ -15,7 +15,7 @@ from tradepost.identity.sessions import CurrentUser
 from tradepost.media.storage import Storage
 from tradepost.orders.models import CheckoutStatus
 from tradepost.orders.service import active_variants
-from tradepost.security.ratelimit import rate_limit
+from tradepost.security.limits import flow_limit
 from tradepost.social.blocks import is_blocked
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -228,7 +228,7 @@ async def _messages_out(db: DbSession, rows: list[Message]) -> list[MessageOut]:
 
 @router.post(
     "/conversations",
-    dependencies=[Depends(rate_limit("conversation_start", limit=60, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("conversation_start"))],
 )
 async def start_conversation(
     body: StartIn, user: CurrentUser, db: DbSession, storage: StorageDep
@@ -288,7 +288,7 @@ async def list_messages(
 @router.post(
     "/conversations/{conversation_id}/messages",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("message", limit=40, window_seconds=60))],
+    dependencies=[Depends(flow_limit("message"))],
 )
 async def send_message(
     conversation_id: uuid.UUID, body: MessageIn, user: CurrentUser, db: DbSession
@@ -306,7 +306,7 @@ async def mark_read(conversation_id: uuid.UUID, user: CurrentUser, db: DbSession
 
 # --- offers ----------------------------------------------------------------------------------
 
-_offer_limit = Depends(rate_limit("offer", limit=30, window_seconds=3600))
+_offer_limit = Depends(flow_limit("offer"))
 
 
 @router.post(

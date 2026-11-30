@@ -22,6 +22,7 @@ from tradepost.errors import AppError, Forbidden, NotFound
 from tradepost.identity.models import User
 from tradepost.identity.sessions import CurrentUser, OptionalPrincipal
 from tradepost.notifications.service import notify
+from tradepost.security.limits import flow_limit
 from tradepost.security.ratelimit import rate_limit
 from tradepost.social.blocks import is_blocked
 
@@ -156,7 +157,7 @@ async def list_questions(
 @router.post(
     "/listings/{listing_id}/questions",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("question", limit=20, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("question"))],
 )
 async def ask(
     listing_id: uuid.UUID, body: QuestionIn, user: CurrentUser, db: DbSession

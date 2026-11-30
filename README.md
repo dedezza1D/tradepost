@@ -365,10 +365,14 @@ nothing is sent; `log` writes them to the log for development.
   proxies `/api` and adds a shared secret. The API rejects requests without it, so it cannot be
   called around the proxy and the client-IP header it receives is trustworthy.
 - **Rate limits** in PostgreSQL (atomic upsert per key and window, own transaction): sign-up,
-  login per IP *and* per account, password reset per IP *and* per address, checkout, uploads,
-  search, messages, offers, follows, saves, questions, reports. `429` with `Retry-After`.
-  Per-account ceilings (follows, saves, blocks, coupons, photos) keep one account from filling
-  the free database.
+  login per IP *and* per account, password reset per IP *and* per address, uploads, search.
+  Conversations, messages, offers, questions, reports, follows, saves, listings, checkouts and
+  payments are limited per address *and* per account, with smaller daily quotas for accounts in
+  their first week (values in `security/limits.py`). IPv6 addresses count per /64. `429` with
+  `Retry-After`. Per-account ceilings (follows, saves, blocks, coupons, photos) keep one account
+  from filling the free database.
+- **Stock denial and card testing**: an account holds at most 3 unpaid checkouts (2 on the same
+  listing); 5 declined card payments within an hour pause card payments for that account.
 - **Authorization per resource**: sellers only see their orders and drafts; only the two people
   in a conversation or dispute can read it; another user's listing, order, checkout or
   conversation answers `404`. Tests cover these paths.
