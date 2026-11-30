@@ -17,7 +17,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from tradepost.config import get_settings
 from tradepost.db import Base, Database
 from tradepost.errors import TooManyRequests
-from tradepost.security.client import client_ip
+from tradepost.security.client import client_network
 
 
 class RateLimitBucket(Base):
@@ -78,12 +78,12 @@ async def hit(database: Database, key: str, *, limit: int, window_seconds: int) 
 
 
 def rate_limit(name: str, *, limit: int, window_seconds: int) -> Callable[..., Awaitable[None]]:
-    """Dependency limiting requests per client IP for one route group."""
+    """Dependency limiting requests per client address (IPv6 per /64) for one route group."""
 
     async def dependency(request: Request) -> None:
         await hit(
             request.app.state.db,
-            f"{name}:ip:{client_ip(request)}",
+            f"{name}:ip:{client_network(request)}",
             limit=limit,
             window_seconds=window_seconds,
         )
@@ -91,7 +91,8 @@ def rate_limit(name: str, *, limit: int, window_seconds: int) -> Callable[..., A
     return dependency
 
 
-async def purge_old_buckets(db: AsyncSession, *, older_than_seconds: int = 3600) -> int:
+# The longest window in use is one day (security/limits.py).
+async def purge_old_buckets(db: AsyncSession, *, older_than_seconds: int = 86400) -> int:
     cutoff = int(time.time()) - older_than_seconds
     result = await db.execute(
         text("DELETE FROM rate_limit_buckets WHERE window_start < :cutoff"), {"cutoff": cutoff}

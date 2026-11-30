@@ -52,6 +52,7 @@ from tradepost.orders.schemas import (
     ShipIn,
 )
 from tradepost.payments.base import CardData, PaymentRegistry
+from tradepost.security.limits import flow_limit
 from tradepost.security.ratelimit import rate_limit
 
 router = APIRouter(prefix="/api", tags=["orders"])
@@ -291,7 +292,7 @@ async def remove_cart_line(
 @router.post(
     "/checkouts",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("checkout", limit=30, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("checkout"))],
 )
 async def create_checkout(
     body: CheckoutIn,
@@ -333,7 +334,7 @@ class OfferCheckoutIn(Delivery):
 @router.post(
     "/offers/{offer_id}/checkout",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("checkout", limit=30, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("checkout"))],
 )
 async def checkout_offer(
     offer_id: uuid.UUID,
@@ -465,7 +466,7 @@ async def get_checkout(
 
 @router.post(
     "/checkouts/{checkout_id}/payments",
-    dependencies=[Depends(rate_limit("payment", limit=30, window_seconds=600))],
+    dependencies=[Depends(flow_limit("payment"))],
 )
 async def start_payment(
     checkout_id: uuid.UUID,

@@ -29,6 +29,7 @@ from tradepost.geo.models import Municipality
 from tradepost.identity.sessions import CurrentUser, OptionalPrincipal
 from tradepost.media.images import InvalidImage, share_preview
 from tradepost.media.storage import Storage
+from tradepost.security.limits import flow_limit
 from tradepost.security.ratelimit import rate_limit
 from tradepost.shipping import Parcel, distance_km, quoter
 
@@ -145,7 +146,7 @@ async def share_image(listing_id: uuid.UUID, db: DbSession, storage: StorageDep)
 @router.post(
     "/listings",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("listing_write", limit=60, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("listing_write"))],
 )
 async def create_listing(
     body: ListingCreate, user: CurrentUser, db: DbSession, storage: StorageDep
@@ -168,7 +169,9 @@ async def update_listing(
     return await service.listing_out(db, storage, listing)
 
 
-@router.post("/listings/{listing_id}/publish")
+@router.post(
+    "/listings/{listing_id}/publish", dependencies=[Depends(flow_limit("listing_publish"))]
+)
 async def publish_listing(
     listing_id: uuid.UUID,
     request: Request,

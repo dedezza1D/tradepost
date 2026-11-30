@@ -49,8 +49,14 @@ class TooManyRequests(AppError):
     status_code = 429
     code = "rate_limited"
 
-    def __init__(self, retry_after: int) -> None:
-        super().__init__("Too many requests, try again later.", retry_after=retry_after)
+    def __init__(
+        self,
+        retry_after: int,
+        message: str = "Too many requests, try again later.",
+        *,
+        code: str | None = None,
+    ) -> None:
+        super().__init__(message, code=code, retry_after=retry_after)
         self.retry_after = retry_after
 
 

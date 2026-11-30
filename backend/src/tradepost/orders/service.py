@@ -18,7 +18,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,7 +32,7 @@ from tradepost.catalog.models import (
 )
 from tradepost.config import Settings
 from tradepost.coupons import discount_for, find_usable, release_use, reserve_use
-from tradepost.errors import AppError, Conflict, Forbidden, NotFound
+from tradepost.errors import AppError, Conflict, Forbidden, NotFound, TooManyRequests
 from tradepost.geo.models import Municipality
 from tradepost.identity.models import User
 from tradepost.logs import get_logger
@@ -57,6 +57,12 @@ from tradepost.payments.base import (
     Method,
     PaymentRegistry,
     StatusResult,
+)
+from tradepost.security.limits import (
+    CARD_DECLINE_WINDOW,
+    MAX_CARD_DECLINES,
+    MAX_OPEN_CHECKOUTS,
+    MAX_OPEN_CHECKOUTS_PER_LISTING,
 )
 from tradepost.shipping import SERVICES, Parcel, Service, distance_km, quoter
 from tradepost.social.blocks import is_blocked
@@ -509,6 +515,7 @@ async def create_checkout(
             )
         return existing, False
 
+    await _check_open_checkouts(db, buyer, lines)
     # Reserve in a fixed order (listing, then option): concurrent checkouts never deadlock.
     items: list[tuple[Line, Listing, str | None]] = []
     for line in lines:
@@ -639,6 +646,73 @@ async def _thumbs(db: AsyncSession, listing_ids: list[uuid.UUID]) -> dict[uuid.U
     return {lid: key for lid, key in rows}
 
 
+async def _check_open_checkouts(db: AsyncSession, buyer: User, lines: list[Line]) -> None:
+    """Refuse a checkout past the open-checkout caps (security/limits.py), so one account
+    cannot hold a seller's stock through a pile of unpaid checkouts."""
+    # One checkout at a time per buyer, so concurrent requests cannot both pass the count.
+    await db.execute(select(User.id).where(User.id == buyer.id).with_for_update(key_share=True))
+    open_ids = select(Checkout.id).where(
+        Checkout.buyer_id == buyer.id,
+        Checkout.status == CheckoutStatus.PENDING,
+        Checkout.expires_at > _now(),
+    )
+    total = (await db.execute(select(func.count()).select_from(open_ids.subquery()))).scalar_one()
+    if total >= MAX_OPEN_CHECKOUTS:
+        raise Conflict(
+            "Finish or cancel an open checkout before starting another.",
+            code="too_many_open_checkouts",
+            limit=MAX_OPEN_CHECKOUTS,
+        )
+    held = await db.execute(
+        select(StockReservation.listing_id, func.count(StockReservation.checkout_id.distinct()))
+        .where(
+            StockReservation.checkout_id.in_(open_ids),
+            StockReservation.listing_id.in_({line.listing_id for line in lines}),
+            StockReservation.released_at.is_(None),
+        )
+        .group_by(StockReservation.listing_id)
+    )
+    for listing_id, count in held:
+        if count >= MAX_OPEN_CHECKOUTS_PER_LISTING:
+            raise Conflict(
+                "You already have open checkouts for this listing.",
+                code="too_many_open_checkouts_listing",
+                listing_id=str(listing_id),
+                limit=MAX_OPEN_CHECKOUTS_PER_LISTING,
+            )
+
+
+async def _check_card_declines(db: AsyncSession, buyer: User) -> None:
+    """Pause card payments for an account after repeated declines (card testing)."""
+    now = _now()
+    recent = (
+        (
+            await db.execute(
+                select(PaymentAttempt.created_at)
+                .join(Checkout, Checkout.id == PaymentAttempt.checkout_id)
+                .where(
+                    Checkout.buyer_id == buyer.id,
+                    PaymentAttempt.method == "card",
+                    PaymentAttempt.status == AttemptStatus.FAILED,
+                    PaymentAttempt.created_at > now - CARD_DECLINE_WINDOW,
+                )
+                .order_by(PaymentAttempt.created_at.desc())
+                .limit(MAX_CARD_DECLINES)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if len(recent) >= MAX_CARD_DECLINES:
+        # Allowed again once the oldest of these declines leaves the window.
+        wait = recent[-1] + CARD_DECLINE_WINDOW - now
+        raise TooManyRequests(
+            max(1, int(wait.total_seconds())),
+            "Too many declined card payments. Try again later or pay with Pix.",
+            code="card_declines",
+        )
+
+
 async def get_checkout_for_buyer(db: AsyncSession, checkout_id: uuid.UUID, buyer: User) -> Checkout:
     checkout = await db.get(Checkout, checkout_id)
     if checkout is None or checkout.buyer_id != buyer.id:
@@ -674,6 +748,8 @@ async def start_payment(
     for attempt in checkout.attempts:
         if attempt.method == method and attempt.status == AttemptStatus.PENDING and card is None:
             return attempt
+    if method == "card":
+        await _check_card_declines(db, buyer)
 
     remaining = int((checkout.expires_at - _now()).total_seconds())
     result = await provider.start(

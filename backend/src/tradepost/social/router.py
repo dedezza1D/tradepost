@@ -17,6 +17,7 @@ from tradepost.media.images import InvalidImage, process_image
 from tradepost.media.storage import Storage
 from tradepost.reviews.reputation import seller_reputation
 from tradepost.reviews.service import seller_rating
+from tradepost.security.limits import flow_limit
 from tradepost.security.ratelimit import rate_limit
 from tradepost.social import service
 from tradepost.social.models import ReportReason, ReportStatus, ReportTarget
@@ -207,7 +208,7 @@ async def profile_listings(
 
 # --- follows ---------------------------------------------------------------------------------
 
-_follow_limit = Depends(rate_limit("follow", limit=120, window_seconds=3600))
+_follow_limit = Depends(flow_limit("follow"))
 
 
 @router.put("/users/{user_id}/follow", dependencies=[_follow_limit])
@@ -240,7 +241,7 @@ async def my_following(
 
 # --- saves -----------------------------------------------------------------------------------
 
-_save_limit = Depends(rate_limit("save", limit=300, window_seconds=3600))
+_save_limit = Depends(flow_limit("save"))
 
 
 async def _save_state(db: DbSession, listing_id: uuid.UUID, saved: bool) -> SaveStateOut:
@@ -296,7 +297,7 @@ async def my_blocks(user: CurrentUser, db: DbSession, storage: StorageDep) -> li
 @router.post(
     "/reports",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit("report", limit=20, window_seconds=3600))],
+    dependencies=[Depends(flow_limit("report"))],
 )
 async def create_report(body: ReportIn, user: CurrentUser, db: DbSession) -> ReportOut:
     entry = await service.report(
