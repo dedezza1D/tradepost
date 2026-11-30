@@ -130,3 +130,16 @@ class MfaSetupOut(BaseModel):
 
 class RecoveryCodesOut(BaseModel):
     recovery_codes: list[str]
+
+
+class SessionOut(BaseModel):
+    """A signed-in device of the account. The token and CSRF value never leave the server."""
+
+    id: uuid.UUID
+    # From the User-Agent header; None when not recognised.
+    browser: str | None
+    os: str | None
+    created_at: datetime
+    last_seen_at: datetime
+    current: bool
+    second_factor: bool

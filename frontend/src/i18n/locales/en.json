@@ -152,6 +152,7 @@
     "weak_password": "The password must not contain your email or the site's name, or repeat only one or two characters.",
     "breached_password": "This password appeared in data breaches. Choose another one.",
     "rate_limited": "Too many attempts. Wait a moment and try again.",
+    "session_not_found": "That session has already ended.",
     "api_starting": "The server is starting, which can take up to a minute. Try again in a few seconds.",
     "api_unavailable": "The server is unavailable right now. Try again in a moment.",
     "api_waiting": "The server has not answered yet. It may be starting, which takes up to a minute; trying again…",
@@ -1165,5 +1166,22 @@
     "verify": "Verify",
     "verifying": "Verifying…",
     "startOver": "Start over"
+  },
+  "devices": {
+    "title": "Connected devices",
+    "help": "Where your account is signed in now. If you do not recognise a device, end its session and change your password.",
+    "browserOn": "{{browser}} on {{os}}",
+    "unknownBrowserOn": "Browser on {{os}}",
+    "unknown": "Unknown device",
+    "thisDevice": "This device",
+    "activeNow": "In use now",
+    "lastSeen": "Last used {{date}}",
+    "signedIn": "Signed in {{date}}",
+    "withMfa": "with two-step verification",
+    "end": "Sign out",
+    "endLabel": "Sign out {{device}}",
+    "signOutOthers": "Sign out of all other devices",
+    "signOutOthersConfirm": "Sign out of every other device? They will need your password to sign in again.",
+    "onlyThis": "No other device is signed in."
   }
 }

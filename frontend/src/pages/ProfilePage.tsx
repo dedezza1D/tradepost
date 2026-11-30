@@ -12,6 +12,7 @@ import { errorMessage } from '../lib/errors'
 import { useChangeLanguage } from '../lib/language'
 import { setThemeChoice, themeChoice, type ThemeChoice } from '../theme'
 import { Icon, type IconName } from '../ui/icons'
+import { ConnectedDevices } from '../components/ConnectedDevices'
 import { NotificationSettings } from '../components/NotificationSettings'
 import { TwoFactorSettings } from '../components/TwoFactorSettings'
 
@@ -205,6 +206,8 @@ export function ProfilePage() {
       </section>
 
       <TwoFactorSettings />
+
+      <ConnectedDevices />
 
       <button className="btn-danger w-full" onClick={() => logout.mutate(undefined, { onSuccess: () => navigate('/') })}>
         <Icon name="logout" size={18} />
