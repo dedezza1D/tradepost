@@ -3,7 +3,7 @@ name: Uptime
 # Checks the live demo a few times a day. A failed run is the alert: GitHub notifies the
 # repository owner, so no monitoring account is needed.
 #
-# The API sleeps on the free tier when the keep-warm Worker is not running. Requests through the
+# The API sleeps on the free tier when the Keep warm workflow has not reached it. Requests through the
 # proxy cannot wake it: while the instance is asleep, the platform's edge challenges requests
 # from the proxy, and those that reach the router do not start the spin-up. A direct request to
 # the origin's health check (the one route served without the proxy secret) does: the first one

@@ -555,7 +555,7 @@ uv run python scripts/stripe_listen.py
 | Commerce settings | `TP_MAX_INSTALLMENTS`, `TP_PAYOUT_HOLD_HOURS` | defaults: 12 installments, payouts 168 hours after delivery |
 | AI | `TP_AI_PROVIDER` (`none`, `ollama`), `TP_AI_BASE_URL`, `TP_AI_CHAT_MODEL`, `TP_AI_EMBED_MODEL`, prices and `TP_AI_DAILY_BUDGET_USD` | `none` on the live demo |
 | Notifications | `TP_VAPID_PRIVATE_KEY`, `TP_VAPID_SUBJECT`; `TP_EMAIL_PROVIDER` (`none`, `log`, `smtp`), `TP_EMAIL_FROM`, `TP_SMTP_HOST`, `TP_SMTP_PORT`, `TP_SMTP_USERNAME`, `TP_SMTP_PASSWORD` | without a key or a service, that channel is simply not offered |
-| Keep-warm | Cloudflare Worker (`frontend/workers/keep-warm/`), deployed on its own | cron every 5 minutes on the API's `/healthz`; secret: `API_ORIGIN`; no public URL |
+| Keep-warm | `.github/workflows/keep-warm.yml` | every 10 minutes on the API's `/healthz` at its origin (repository secret `API_ORIGIN`); from GitHub's runners, because requests from Cloudflare's network cannot wake a sleeping instance |
 | Uptime | `.github/workflows/uptime.yml` | every 6 hours; wakes the API at its origin (repository secret `API_ORIGIN`), then checks it through the proxy; GitHub notifies the owner when it fails |
 
 ## Decisions and trade-offs
@@ -627,8 +627,11 @@ uv run python scripts/stripe_listen.py
 - The API sleeps after 15 minutes without traffic. Waking it through the proxy takes minutes,
   and may not happen at all: the platform's edge challenges most proxied requests to a sleeping
   instance, and the spin-up itself takes one to two minutes once a request gets through. A
-  scheduled Worker calls the health check every 5 minutes so the instance does not go to sleep;
-  one instance awake all month fits the free plan's monthly hours.
+  scheduled GitHub Actions workflow calls the health check at the origin every 10 minutes so the
+  instance does not go to sleep (a Cloudflare Worker cannot: the edge answers it with 429, as it
+  does the proxy); one instance awake all month fits the free plan's monthly hours. Scheduled
+  runs can start late, so the instance may still sleep now and then, and GitHub turns schedules
+  off after 60 days without activity in the repository.
   Webhooks are retried by the providers and missed ones are caught by reconciliation; chat and
   notifications reach the app once it is awake.
 - Neon's free plan has 1 GB of storage and scales to zero; R2 has 10 GB.
