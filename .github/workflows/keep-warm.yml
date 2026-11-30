@@ -6,12 +6,13 @@ name: Keep warm
 # with 429 (hibernate-rate-limited) and never starts the spin-up. GitHub's runners are outside
 # that network, and the origin's health check is the one route served without the proxy secret.
 #
-# Scheduled runs can start late, so the interval leaves room under the 15 minutes. A ping that
-# does not get through is a warning, not a failure: the Uptime workflow is the alert, and a
-# failed run here every 10 minutes would only be noise.
+# Scheduled runs can start late, so the interval leaves room under the 15 minutes. GitHub delays
+# and drops scheduled runs most at round minutes, when most schedules fire, so the runs are at
+# minutes ending in 7. A ping that does not get through is a warning, not a failure: the Uptime
+# workflow is the alert, and a failed run here every 10 minutes would only be noise.
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "7,17,27,37,47,57 * * * *"
   workflow_dispatch:
 
 permissions: {}
