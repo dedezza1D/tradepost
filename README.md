@@ -344,7 +344,8 @@ nothing is sent; `log` writes them to the log for development.
 ## Security
 
 - **Sessions**: random token in an `HttpOnly; Secure; SameSite=Lax` cookie, only its SHA-256
-  stored; revocable instantly. Passwords hashed with Argon2id (OWASP parameters); unknown emails
+  stored; revocable instantly. The profile lists the signed-in devices (browser and system,
+  sign-in and last use) and ends any of them, or all but the current one. Passwords hashed with Argon2id (OWASP parameters); unknown emails
   still run a hash so timing does not reveal accounts.
 - **Password reset**: the request answers the same for every address, and the lookup and the
   e-mail happen after the response, so neither the answer nor its timing reveals accounts. The

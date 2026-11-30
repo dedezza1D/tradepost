@@ -152,6 +152,7 @@
     "weak_password": "A senha não pode conter seu e-mail nem o nome do site, nem repetir só um ou dois caracteres.",
     "breached_password": "Essa senha apareceu em vazamentos de dados. Escolha outra.",
     "rate_limited": "Muitas tentativas. Aguarde um pouco e tente de novo.",
+    "session_not_found": "Essa sessão já foi encerrada.",
     "api_starting": "O servidor está iniciando, o que pode levar até um minuto. Tente de novo em instantes.",
     "api_unavailable": "O servidor está indisponível no momento. Tente de novo em instantes.",
     "api_waiting": "O servidor ainda não respondeu. Ele pode estar iniciando, o que leva até um minuto; tentando de novo…",
@@ -1165,5 +1166,22 @@
     "verify": "Verificar",
     "verifying": "Verificando…",
     "startOver": "Recomeçar"
+  },
+  "devices": {
+    "title": "Dispositivos conectados",
+    "help": "Onde sua conta está conectada agora. Se não reconhecer um dispositivo, encerre a sessão dele e troque sua senha.",
+    "browserOn": "{{browser}} no {{os}}",
+    "unknownBrowserOn": "Navegador no {{os}}",
+    "unknown": "Dispositivo desconhecido",
+    "thisDevice": "Este dispositivo",
+    "activeNow": "Em uso agora",
+    "lastSeen": "Último uso em {{date}}",
+    "signedIn": "Entrou em {{date}}",
+    "withMfa": "com verificação em duas etapas",
+    "end": "Encerrar",
+    "endLabel": "Encerrar a sessão de {{device}}",
+    "signOutOthers": "Sair de todos os outros dispositivos",
+    "signOutOthersConfirm": "Sair de todos os outros dispositivos? Eles vão precisar da senha para entrar de novo.",
+    "onlyThis": "Nenhum outro dispositivo está conectado."
   }
 }
