@@ -1,0 +1,58 @@
+name: Keep warm
+
+# Keeps the API's free instance from going to sleep, which it does after 15 minutes without
+# traffic. The request has to reach the origin from outside Cloudflare's network: while the
+# instance is asleep, the platform's edge answers requests from the Pages proxy and from Workers
+# with 429 (hibernate-rate-limited) and never starts the spin-up. GitHub's runners are outside
+# that network, and the origin's health check is the one route served without the proxy secret.
+#
+# Scheduled runs can start late, so the interval leaves room under the 15 minutes. A ping that
+# does not get through is a warning, not a failure: the Uptime workflow is the alert, and a
+# failed run here every 10 minutes would only be noise.
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: keep-warm
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      # Same value as the Pages proxy's API_ORIGIN, kept as a repository secret.
+      API_ORIGIN: ${{ secrets.API_ORIGIN }}
+      WAKE_DEADLINE_SECONDS: 240
+    steps:
+      - name: Ping the API at its origin
+        run: |
+          if [ -z "$API_ORIGIN" ]; then
+            echo "::warning::API_ORIGIN secret not set; nothing to ping"
+            exit 0
+          fi
+          start=$(date +%s)
+          attempt=0
+          while :; do
+            attempt=$((attempt + 1))
+            status=$(curl --silent --max-time 120 --dump-header headers.txt --output body.txt \
+              --write-out '%{http_code}' "${API_ORIGIN%/}/healthz" || true)
+            elapsed=$(( $(date +%s) - start ))
+            if [ "$status" = "200" ] && grep -q '"ok"' body.txt; then
+              echo "API awake on attempt $attempt after ${elapsed}s"
+              exit 0
+            fi
+            # x-render-routing: the router answered for a sleeping instance; cf-mitigated: the
+            # platform's edge challenged the request before the router.
+            platform=$(grep -i -E '^(x-render-routing|cf-mitigated):' headers.txt 2>/dev/null | tr -d '\r' | tr '\n' ' ' || true)
+            echo "attempt $attempt after ${elapsed}s: HTTP $status ${platform}"
+            if [ "$elapsed" -ge "$WAKE_DEADLINE_SECONDS" ]; then
+              echo "::warning::API did not answer at its origin within ${WAKE_DEADLINE_SECONDS}s (last: HTTP $status ${platform})"
+              exit 0
+            fi
+            sleep 15
+          done
