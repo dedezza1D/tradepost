@@ -12,7 +12,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from tradepost.config import Settings
 from tradepost.logs import get_logger
-from tradepost.ops.metrics import collector
+from tradepost.ops.metrics import collector, route_of
+from tradepost.security import events
 
 log = get_logger("tradepost.http")
 
@@ -70,6 +71,14 @@ class ProxyGuardMiddleware(BaseHTTPMiddleware):
         if self._secret and request.url.path not in _PROXY_EXEMPT_PATHS:
             sent = request.headers.get("x-proxy-secret", "").encode()
             if not hmac.compare_digest(sent, self._secret):
+                events.security_event(
+                    events.PROXY_REJECTED,
+                    request,
+                    level="warning",
+                    method=request.method,
+                    path=route_of(request.url.path),
+                    header_sent=bool(sent),
+                )
                 return _error(403, "forbidden", "Direct access is not allowed.")
         return await call_next(request)
 
@@ -93,12 +102,27 @@ class OriginCheckMiddleware(BaseHTTPMiddleware):
             _ORIGIN_EXEMPT_PREFIXES
         ):
             site = request.headers.get("sec-fetch-site")
-            if site is not None and site != "same-origin":
-                return _error(403, "bad_origin", "Cross-origin request rejected.")
             origin = request.headers.get("origin")
+            if site is not None and site != "same-origin":
+                return self._reject(request, f"fetch_site:{site}")
             if origin is not None and origin.rstrip("/") != self._allowed:
-                return _error(403, "bad_origin", "Cross-origin request rejected.")
+                # The origin is a scheme and host, chosen by whoever built the page: no
+                # personal data, and it names the site behind the attempt.
+                return self._reject(request, "origin", origin=origin)
         return await call_next(request)
+
+    @staticmethod
+    def _reject(request: Request, reason: str, origin: str | None = None) -> Response:
+        events.security_event(
+            events.ORIGIN_REJECTED,
+            request,
+            level="warning",
+            reason=reason,
+            origin=origin,
+            method=request.method,
+            path=route_of(request.url.path),
+        )
+        return _error(403, "bad_origin", "Cross-origin request rejected.")
 
 
 # Room for the multipart framing around an uploaded file (boundaries, part headers, filename).

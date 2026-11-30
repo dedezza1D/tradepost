@@ -5,6 +5,7 @@ first time, starts a new session for this browser (new token, new level) and end
 sessions, which were signed in under the previous rules.
 """
 
+import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Request, Response, status
@@ -31,7 +32,8 @@ from tradepost.identity.sessions import (
     create_session,
     revoke_all_sessions,
 )
-from tradepost.security import ratelimit
+from tradepost.security import events, ratelimit
+from tradepost.security.events import security_event
 from tradepost.security.passwords import verify_password
 
 router = APIRouter(
@@ -41,22 +43,24 @@ router = APIRouter(
 )
 
 
-def _confirm_password(user: User, password: str) -> None:
+def _confirm_password(request: Request, user: User, password: str) -> None:
     if not verify_password(user.password_hash, password):
+        security_event(events.LOGIN_FAIL, request, level="warning", stage="reauthentication")
         raise Unauthorized("The password is incorrect.", code="invalid_credentials")
 
 
 async def _restart_session(
     db: AsyncSession, request: Request, response: Response, principal: Principal, level: int
-) -> None:
+) -> uuid.UUID:
     await revoke_all_sessions(db, principal.user.id)
-    await create_session(
+    session = await create_session(
         db,
         response,
         principal.user,
         user_agent=request.headers.get("user-agent"),
         auth_level=level,
     )
+    return session.id
 
 
 @router.get("")
@@ -67,9 +71,11 @@ async def mfa_status(principal: CurrentPrincipal, db: DbSession) -> MfaStatusOut
 
 
 @router.post("/setup")
-async def setup(body: PasswordConfirmIn, principal: CurrentPrincipal, db: DbSession) -> MfaSetupOut:
+async def setup(
+    body: PasswordConfirmIn, request: Request, principal: CurrentPrincipal, db: DbSession
+) -> MfaSetupOut:
     user = principal.user
-    _confirm_password(user, body.password)
+    _confirm_password(request, user, body.password)
     if await mfa.confirmed_factor(db, user.id) is not None:
         raise Conflict("Two-step verification is already on.", code="mfa_already_enabled")
     secret = mfa.new_secret()
@@ -103,10 +109,12 @@ async def confirm(
     await ratelimit.check(database, key, limit=10, window_seconds=900)
     if not await mfa.use_totp_code(db, factor, body.code):
         await ratelimit.record(database, key, window_seconds=900)
+        security_event(events.MFA_FAIL, request, level="warning", method="totp", stage="setup")
         raise AppError("The code is not valid.", code="invalid_code")
     factor.confirmed_at = datetime.now(UTC)
     codes = await mfa.replace_recovery_codes(db, user.id)
-    await _restart_session(db, request, response, principal, AUTH_MFA)
+    session_id = await _restart_session(db, request, response, principal, AUTH_MFA)
+    security_event(events.MFA_ENABLED, request, session_id=session_id)
     return RecoveryCodesOut(recovery_codes=codes)
 
 
@@ -119,18 +127,21 @@ async def disable(
     db: DbSession,
 ) -> None:
     user = principal.user
-    _confirm_password(user, body.password)
+    _confirm_password(request, user, body.password)
     await check_second_factor(request, db, user.id, body)
     await mfa.remove(db, user.id)
-    await _restart_session(db, request, response, principal, AUTH_PASSWORD)
+    session_id = await _restart_session(db, request, response, principal, AUTH_PASSWORD)
+    security_event(events.MFA_DISABLED, request, level="warning", session_id=session_id)
 
 
 @router.post("/recovery-codes")
 async def new_recovery_codes(
-    body: PasswordConfirmIn, principal: CurrentPrincipal, db: DbSession
+    body: PasswordConfirmIn, request: Request, principal: CurrentPrincipal, db: DbSession
 ) -> RecoveryCodesOut:
     user = principal.user
-    _confirm_password(user, body.password)
+    _confirm_password(request, user, body.password)
     if await mfa.confirmed_factor(db, user.id) is None:
         raise NotFound("Two-step verification is off.", code="mfa_not_enabled")
-    return RecoveryCodesOut(recovery_codes=await mfa.replace_recovery_codes(db, user.id))
+    codes = await mfa.replace_recovery_codes(db, user.id)
+    security_event(events.MFA_RECOVERY_CODES, request)
+    return RecoveryCodesOut(recovery_codes=codes)

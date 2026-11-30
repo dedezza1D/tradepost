@@ -264,6 +264,11 @@ async def test_the_platform_decides_after_the_seller_rejects(
     finally:
         await admin.aclose()
     assert (await buyer.get(f"/api/orders/{order['id']}")).json()["status"] == "refunded"
+    # Only the platform's decision is an administrator action; the seller's rejection is not.
+    trail = await sql(app, "SELECT actor_id, action, target_id, outcome, reason FROM audit_events")
+    assert trail == [
+        (uuid.UUID(admin_id), "dispute.refund", dispute["id"], "refunded", "Sem prova de entrega.")
+    ]
 
 
 async def test_unanswered_disputes_go_to_the_platform(app: Any, seller: Any, buyer: Any) -> None:

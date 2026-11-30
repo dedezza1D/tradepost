@@ -12,6 +12,7 @@ from tradepost.deps import DbSession
 from tradepost.errors import NotFound
 from tradepost.identity.sessions import AdminUser
 from tradepost.ops import service
+from tradepost.ops.audit import record_admin_action
 from tradepost.ops.models import ErrorEvent
 
 router = APIRouter(prefix="/api/admin", tags=["ops"])
@@ -101,8 +102,21 @@ async def error_detail(fingerprint: str, admin: AdminUser, db: DbSession) -> Err
 
 
 @router.put("/flags/{name}")
-async def set_flag(name: str, body: FlagIn, admin: AdminUser, db: DbSession) -> dict[str, bool]:
+async def set_flag(
+    name: str, body: FlagIn, request: Request, admin: AdminUser, db: DbSession
+) -> dict[str, bool]:
     if name not in KNOWN_FLAGS:
         raise NotFound("Unknown switch.")
+    before = await service.flag(db, name)
     await service.set_flag(db, name, body.enabled)
+    await record_admin_action(
+        db,
+        request,
+        admin,
+        "flag.set",
+        target_type="feature_flag",
+        target_id=name,
+        outcome="on" if body.enabled else "off",
+        detail={"before": before},
+    )
     return {"enabled": body.enabled}

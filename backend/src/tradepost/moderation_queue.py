@@ -1,7 +1,8 @@
 """Moderation in the background and for admins: the review queue, report triage, chat screening.
 
 - Listings held at publishing wait in a queue; an admin approves (the listing goes live) or
-  rejects it (removed, the seller is told).
+  rejects it (removed, the seller is told why). Each decision goes to the audit trail with its
+  author and, for a removal, the reason, which is required.
 - A job adds a suggested category, priority and reason to each new report, so the admin queue
   shows the urgent ones first. The admin's decision is recorded next to the suggestion.
 - When a model is available, a job checks recent chat messages for scams the word rules miss
@@ -12,8 +13,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +28,7 @@ from tradepost.errors import AppError, NotFound
 from tradepost.identity.sessions import AdminUser
 from tradepost.moderation import classify_message, triage_report
 from tradepost.notifications.service import notify
+from tradepost.ops.audit import record_admin_action
 from tradepost.social.models import Report, ReportStatus, ReportTarget
 
 BATCH = 20
@@ -125,8 +127,14 @@ class ReviewItem(BaseModel):
     updated_at: datetime
 
 
+REASON_MIN = 10
+REASON_MAX = 500
+
+
 class Decision(BaseModel):
     decision: Literal["approve", "reject"]
+    # Shown to the seller. Required to remove a listing, optional to approve one.
+    reason: str | None = Field(default=None, max_length=REASON_MAX)
 
 
 @router.get("/listings")
@@ -157,9 +165,16 @@ async def review_queue(admin: AdminUser, db: DbSession) -> list[ReviewItem]:
 async def decide(
     listing_id: uuid.UUID,
     body: Decision,
+    request: Request,
     admin: AdminUser,
     db: DbSession,
 ) -> dict[str, str]:
+    reason = (body.reason or "").strip() or None
+    if body.decision == "reject" and (reason is None or len(reason) < REASON_MIN):
+        raise AppError(
+            f"Removing a listing needs a reason of at least {REASON_MIN} characters.",
+            code="reason_required",
+        )
     listing = await db.get(Listing, listing_id, with_for_update=True)
     if listing is None:
         raise NotFound("Listing not found.")
@@ -171,8 +186,20 @@ async def decide(
         if listing.published_at is None:
             listing.published_at = datetime.now(UTC)
         await notify(db, listing.seller_id, "listing_approved", payload)
+        action = "listing.approve"
     else:
         listing.status = ListingStatus.REMOVED
-        await notify(db, listing.seller_id, "listing_removed", payload)
-    await db.flush()
+        await notify(db, listing.seller_id, "listing_removed", {**payload, "reason": reason})
+        action = "listing.remove"
+    await record_admin_action(
+        db,
+        request,
+        admin,
+        action,
+        target_type="listing",
+        target_id=listing.id,
+        outcome=listing.status.value,
+        reason=reason,
+        detail={"review_category": listing.review_category},
+    )
     return {"status": listing.status.value}

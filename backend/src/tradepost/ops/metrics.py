@@ -1,8 +1,9 @@
 """Request metrics and error capture.
 
-The middleware counts requests in memory, per minute and route; a job writes the counts to
-PostgreSQL every tick. Nothing is sent to an outside service, and a lost minute (the process
-restarting) only loses that minute of statistics.
+The middleware counts requests in memory, per minute and route, and security events per minute
+and name (``security/events.py``); a job writes the counts to PostgreSQL every tick. Nothing is
+sent to an outside service, and a lost minute (the process restarting) only loses that minute
+of statistics.
 """
 
 import hashlib
@@ -53,15 +54,19 @@ class _Cell:
     buckets: list[int] = field(default_factory=lambda: [0] * (len(BUCKETS_MS) + 1))
 
 
+def _minute() -> int:
+    return int(time.time()) // 60 * 60
+
+
 class Collector:
     def __init__(self) -> None:
         self._cells: dict[tuple[int, str, str], _Cell] = defaultdict(_Cell)
+        self._events: dict[tuple[int, str], int] = defaultdict(int)
 
     def observe(self, method: str, path: str, status: int, ms: float) -> None:
         if path.startswith(_SKIP) or not path.startswith("/api/"):
             return
-        minute = int(time.time()) // 60 * 60
-        cell = self._cells[(minute, method, route_of(path))]
+        cell = self._cells[(_minute(), method, route_of(path))]
         cell.count += 1
         cell.total_ms += ms
         cell.buckets[bucket_of(ms)] += 1
@@ -70,9 +75,16 @@ class Collector:
         elif status >= 400:
             cell.errors_4xx += 1
 
+    def count_event(self, name: str) -> None:
+        self._events[(_minute(), name)] += 1
+
     def drain(self) -> dict[tuple[int, str, str], _Cell]:
         cells, self._cells = self._cells, defaultdict(_Cell)
         return dict(cells)
+
+    def drain_events(self) -> dict[tuple[int, str], int]:
+        events, self._events = self._events, defaultdict(int)
+        return dict(events)
 
 
 collector = Collector()
@@ -93,9 +105,22 @@ _UPSERT = text(
 )
 
 
+_UPSERT_EVENTS = text(
+    """
+    INSERT INTO security_event_stats (minute, event, count)
+    VALUES (:minute, :event, :count)
+    ON CONFLICT (minute, event) DO UPDATE SET
+        count = security_event_stats.count + excluded.count
+    """
+)
+
+
 async def flush(db: AsyncSession, source: Collector | None = None) -> int:
-    """Job: write the counted minutes. Returns how many route-minutes were written."""
-    cells = (source or collector).drain()
+    """Job: write the counted minutes. Returns how many route-minutes and event-minutes were
+    written."""
+    source = source or collector
+    cells = source.drain()
+    events = source.drain_events()
     for (minute, method, route), c in cells.items():
         await db.execute(
             _UPSERT,
@@ -110,20 +135,31 @@ async def flush(db: AsyncSession, source: Collector | None = None) -> int:
                 "buckets": c.buckets,
             },
         )
-    return len(cells)
+    for (minute, event), count in events.items():
+        await db.execute(
+            _UPSERT_EVENTS,
+            {"minute": datetime.fromtimestamp(minute, UTC), "event": event, "count": count},
+        )
+    return len(cells) + len(events)
 
 
 async def purge(db: AsyncSession, days: int = 7, error_days: int = 30) -> int:
-    """Request statistics after ``days``; error groups not seen for ``error_days``."""
+    """Request and security event statistics after ``days``; error groups not seen for
+    ``error_days``."""
     stats = await db.execute(
         text("DELETE FROM request_stats WHERE minute < now() - make_interval(days => :d)"),
+        {"d": days},
+    )
+    events = await db.execute(
+        text("DELETE FROM security_event_stats WHERE minute < now() - make_interval(days => :d)"),
         {"d": days},
     )
     errors = await db.execute(
         text("DELETE FROM error_events WHERE last_seen < now() - make_interval(days => :d)"),
         {"d": error_days},
     )
-    return int(stats.rowcount or 0) + int(errors.rowcount or 0)  # type: ignore[attr-defined]
+    removed: list[int] = [r.rowcount or 0 for r in (stats, events, errors)]  # type: ignore[attr-defined]
+    return sum(removed)
 
 
 # --- errors ------------------------------------------------------------------------------------

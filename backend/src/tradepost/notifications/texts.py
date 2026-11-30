@@ -107,6 +107,7 @@ SENTENCES: dict[str, dict[str, str]] = {
         "saved_price_drop": "{title} baixou de {old} para {price}.",
         "saved_low_stock": "Só resta 1 unidade de {title}.",
         "listing_removed": "{title} foi removido pela moderação.",
+        "listing_removed_reason": "{title} foi removido pela moderação. Motivo: {reason}",
         "listing_approved": "{title} foi aprovado e já está no ar.",
         "new_message": "{name} mandou mensagem sobre {title}.",
         "offer_received": "{name} ofereceu {offer} por {title}.",
@@ -144,6 +145,7 @@ SENTENCES: dict[str, dict[str, str]] = {
         "saved_price_drop": "{title} dropped from {old} to {price}.",
         "saved_low_stock": "Only 1 left of {title}.",
         "listing_removed": "{title} was removed by moderation.",
+        "listing_removed_reason": "{title} was removed by moderation. Reason: {reason}",
         "listing_approved": "{title} was approved and is now live.",
         "new_message": "{name} sent a message about {title}.",
         "offer_received": "{name} offered {offer} for {title}.",
@@ -287,6 +289,8 @@ def sentence(kind: str, payload: dict[str, Any], lang: str) -> str:
         return _plural(lang, "saved_search", count).format(
             count=count, search=_search_label(payload.get("params") or {})
         )
+    if kind == "listing_removed" and payload.get("reason"):
+        kind = "listing_removed_reason"
     template = SENTENCES[lang].get(kind)
     if template is None:
         return ""
@@ -300,6 +304,7 @@ def sentence(kind: str, payload: dict[str, Any], lang: str) -> str:
         tracking=payload.get("tracking_code") or "",
         rating=payload.get("rating") or "",
         name=payload.get("name") or "",
+        reason=payload.get("reason") or "",
     )
 
 

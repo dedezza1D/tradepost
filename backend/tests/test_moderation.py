@@ -1,5 +1,6 @@
 """Moderation: listings held for review, report triage and scam warnings in chat."""
 
+import uuid
 from typing import Any
 
 from tests.conftest import create_listing
@@ -9,6 +10,7 @@ from tests.test_semantic import use_fake_ai
 from tradepost.ai.client import FakeProvider
 from tradepost.moderation import listing_rules, message_rules
 from tradepost.moderation_queue import screen_messages, triage_reports
+from tradepost.notifications.texts import sentence
 
 
 def test_rules_catch_prohibited_items_and_spare_look_alikes() -> None:
@@ -62,18 +64,42 @@ async def test_a_prohibited_listing_waits_for_review(app: Any, seller: Any, clie
         queue = (await admin.get("/api/admin/review/listings")).json()
         assert [(i["id"], i["review_category"]) for i in queue] == [(held["id"], "weapons")]
         assert (await seller.get("/api/admin/review/listings")).status_code == 403
+        # A removal needs a reason the seller can read.
+        for body in ({"decision": "reject"}, {"decision": "reject", "reason": "  proibido "}):
+            refused = await admin.post(f"/api/admin/review/listings/{held['id']}", json=body)
+            assert refused.json()["error"]["code"] == "reason_required"
+        reason = "Venda de arma de fogo é proibida na plataforma."
         rejected = await admin.post(
-            f"/api/admin/review/listings/{held['id']}", json={"decision": "reject"}
+            f"/api/admin/review/listings/{held['id']}",
+            json={"decision": "reject", "reason": f" {reason} "},
         )
         assert rejected.json() == {"status": "removed"}
         again = await admin.post(
             f"/api/admin/review/listings/{held['id']}", json={"decision": "approve"}
         )
         assert again.status_code == 400  # already decided
+        admin_id = uuid.UUID((await admin.get("/api/auth/me")).json()["id"])
     finally:
         await admin.aclose()
-    kinds = await sql(app, "SELECT kind FROM notifications WHERE kind LIKE 'listing_%'")
-    assert kinds == [("listing_removed",)]
+    notices = await sql(app, "SELECT kind, payload FROM notifications WHERE kind LIKE 'listing_%'")
+    assert [(kind, payload["reason"]) for kind, payload in notices] == [("listing_removed", reason)]
+    assert sentence("listing_removed", notices[0][1], "pt-BR").endswith(f"Motivo: {reason}")
+    # Who decided, when, what and why.
+    trail = await sql(
+        app,
+        "SELECT actor_id, action, target_type, target_id, outcome, reason, created_at"
+        " FROM audit_events",
+    )
+    [(actor, action, target_type, target_id, outcome, why, when)] = trail
+    assert (actor, action, target_type, target_id, outcome, why) == (
+        admin_id,
+        "listing.remove",
+        "listing",
+        held["id"],
+        "removed",
+        reason,
+    )
+    assert when is not None
 
 
 async def test_the_model_can_hold_what_the_words_miss_and_admins_approve(
@@ -94,6 +120,8 @@ async def test_the_model_can_hold_what_the_words_miss_and_admins_approve(
         approved = await admin.post(
             f"/api/admin/review/listings/{held['id']}", json={"decision": "approve"}
         )
+        trail = await sql(app, "SELECT action, target_id, outcome, reason FROM audit_events")
+        assert trail == [("listing.approve", held["id"], "active", None)]
         assert approved.json() == {"status": "active"}
     finally:
         await admin.aclose()
@@ -127,12 +155,26 @@ async def test_reports_are_triaged_most_urgent_first(app: Any, seller: Any, buye
     admin = await admin_client(app)
     try:
         queue = (await admin.get("/api/admin/reports")).json()
+        resolved = await admin.post(
+            f"/api/admin/reports/{queue[0]['id']}/resolve", json={"outcome": "actioned"}
+        )
+        assert resolved.json() == {"closed": 1}
     finally:
         await admin.aclose()
     assert [(r["target_label"], r["triage_priority"]) for r in queue] == [
         ("Mesa de jantar", 1),
         ("Sofá de couro marrom", 3),
     ]
+    [(action, target_type, target_id, outcome, detail)] = await sql(
+        app, "SELECT action, target_type, target_id, outcome, detail FROM audit_events"
+    )
+    assert (action, target_type, target_id, outcome) == (
+        "report.resolve",
+        "report",
+        queue[0]["id"],
+        "actioned",
+    )
+    assert detail == {"closed": 1, "reported_type": "listing", "reported_id": urgent["id"]}
 
 
 async def test_chat_scams_get_a_warning_only_with_a_model(

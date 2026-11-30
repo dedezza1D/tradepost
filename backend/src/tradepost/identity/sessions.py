@@ -12,8 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from tradepost.config import Settings, get_settings
 from tradepost.deps import DbSession
-from tradepost.errors import Forbidden, Unauthorized
+from tradepost.errors import CsrfFailed, Forbidden, Unauthorized
 from tradepost.identity.models import Session, User
+from tradepost.security.events import remember_principal
 
 SESSION_COOKIE = "tp_session"
 CSRF_COOKIE = "tp_csrf"
@@ -179,6 +180,7 @@ async def load_principal(
         return None
     session, user = row
     if pending:
+        remember_principal(request, user.id, session.id)
         return Principal(user=user, session=session)
     # The lifetimes follow the account's current role, so a session that outlived them (left
     # unused, or opened before the account became an administrator) ends here.
@@ -187,6 +189,7 @@ async def load_principal(
         return None
     if now - session.last_seen_at > _TOUCH_INTERVAL:
         session.last_seen_at = now
+    remember_principal(request, user.id, session.id)
     return Principal(user=user, session=session)
 
 
@@ -195,7 +198,7 @@ def _check_csrf(request: Request, session: Session) -> None:
         return
     sent = request.headers.get(CSRF_HEADER, "")
     if not hmac.compare_digest(sent.encode(), session.csrf_token.encode()):
-        raise Forbidden("Missing or invalid CSRF token.", code="csrf_failed")
+        raise CsrfFailed("Missing or invalid CSRF token.")
 
 
 async def optional_principal(request: Request, db: DbSession) -> Principal | None:

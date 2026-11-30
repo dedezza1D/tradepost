@@ -47,6 +47,7 @@ export function NotificationText({ n }: { n: Notification }) {
     tracking: p.tracking_code ?? '',
     rating: p.rating ?? '',
     name: p.name ?? '',
+    reason: p.reason ?? '',
     old: typeof p.old_price_cents === 'number' ? formatMoney(p.old_price_cents) : '',
     price: typeof p.price_cents === 'number' ? formatMoney(p.price_cents) : '',
     offer: typeof p.amount_cents === 'number' ? formatMoney(p.amount_cents) : '',
@@ -54,7 +55,8 @@ export function NotificationText({ n }: { n: Notification }) {
       ? t(`ops.alert.${p.alert.split(':')[0]}`, { name: p.alert.split(':')[1] ?? '', defaultValue: p.alert })
       : '',
   }
-  const key = KNOWN.has(n.kind) ? n.kind : 'unknown'
+  // A removal decided in review carries the reason the seller is told.
+  const key = n.kind === 'listing_removed' && p.reason ? 'listing_removed_reason' : KNOWN.has(n.kind) ? n.kind : 'unknown'
   if (key === 'saved_search') {
     const count = Number(p.count ?? 0)
     const search = savedSearchLabel((n.payload.params ?? {}) as SavedParams, t)
