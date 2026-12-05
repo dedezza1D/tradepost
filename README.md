@@ -14,6 +14,20 @@ a quiet period can take a few minutes while the API wakes up. See [test payments
 
 [![CI](https://github.com/dedezza1D/tradepost/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dedezza1D/tradepost/actions/workflows/ci.yml)
 
+## At a glance
+
+- **Payments**: Stripe and Mercado Pago in test mode, card in installments and Pix. Signed webhooks
+  are stored once, double or late payments are refunded automatically, and payouts wait for the
+  dispute window.
+- **Never oversells**: stock is reserved with one conditional `UPDATE` inside the checkout
+  transaction; a test sends 25 buyers at the last unit and exactly one checkout is created.
+- **Search**: Portuguese full-text search plus bge-m3 embeddings in pgvector, merged with reciprocal
+  rank fusion and tuned on a judged set of 95 queries.
+- **Security**: Argon2id, revocable sessions, two-step verification, and sign-in and password reset
+  that reveal nothing about which accounts exist.
+- **Tests**: 279 tests on a real PostgreSQL; CI applies, rolls back and re-applies every migration
+  and audits the dependencies.
+
 ## What it does
 
 **Buying and selling**
@@ -400,7 +414,7 @@ nothing is sent; `log` writes them to the log for development.
 
 ```bash
 cd backend
-uv run pytest            # 161 tests on a real PostgreSQL (Testcontainers), migrated by Alembic
+uv run pytest            # 279 tests on a real PostgreSQL (Testcontainers), migrated by Alembic
 uv run ruff check . && uv run mypy
 uv run python scripts/sandbox_check.py   # adapters against the Stripe and Mercado Pago sandboxes
 ```
@@ -658,7 +672,6 @@ uv run python scripts/stripe_listen.py
   not been run end to end yet; installments are covered by the tests with the in-memory provider.
   Mercado Pago Pix and both Stripe methods are checked on the live demo.
 - Shipping prices are simulated and labels are not generated.
-- Notifications reach the app while it is open; there is no Web Push.
 
 ## License
 
