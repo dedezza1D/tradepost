@@ -12,6 +12,13 @@ live credentials.
 **Live demo: https://tradepost-2ay.pages.dev** — runs on free tiers, so the first request after
 a quiet period can take a few minutes while the API wakes up. See [test payments](#test-payments).
 
+![Home page of the live demo](docs/img/home.jpg)
+
+<p>
+  <img src="docs/img/search.jpg" alt="Search results for a Portuguese query" width="49%">
+  <img src="docs/img/listing.jpg" alt="A listing page with price, shipping and protected purchase" width="49%">
+</p>
+
 [![CI](https://github.com/dedezza1D/tradepost/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dedezza1D/tradepost/actions/workflows/ci.yml)
 
 ## At a glance
