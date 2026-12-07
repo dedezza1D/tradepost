@@ -303,6 +303,29 @@ async def test_payouts_wait_for_the_dispute_window_and_open_disputes(
     assert await payouts(timedelta(0)) == 1
 
 
+async def test_a_refund_after_the_seller_was_paid_is_refused(
+    app: Any, seller: Any, buyer: Any
+) -> None:
+    # With a payout hold shorter than the 7-day dispute window (0 in the test settings), the
+    # buyer can still open a dispute after the seller was paid. The refund must not chase money
+    # that was already transferred.
+    await seller.post("/api/me/payout-account", json={"provider": "fake"})
+    order = await sold(seller, buyer)
+    await buyer.post(f"/api/orders/{order['id']}/deliver")
+    assert (await tick(app))["seller_payouts"] == 1
+
+    dispute = (await open_dispute(buyer, order["id"])).json()
+    assert dispute["status"] == "open"
+    refused = await seller.post(f"/api/disputes/{dispute['id']}/refund", json={})
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "already_paid_out"
+
+    assert fake(app).refunds == []
+    assert len(fake(app).transfers) == 1
+    assert (await buyer.get(f"/api/disputes/{dispute['id']}")).json()["status"] == "open"
+    assert (await buyer.get(f"/api/orders/{order['id']}")).json()["status"] == "delivered"
+
+
 async def test_disputes_close_seven_days_after_delivery(app: Any, seller: Any, buyer: Any) -> None:
     order = await sold(seller, buyer)
     await buyer.post(f"/api/orders/{order['id']}/deliver")
